@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#E85D04">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Enter the odometer when you get in the truck. Work miles are calculated from the last reading.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Odometer Log">
+  <title>Odometer Log</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="favicon.png" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Full-screen entry prompt: shown on open and on ?go=1 -->
+  <section class="prompt open" id="prompt" aria-labelledby="promptTitle">
+    <div class="prompt-top">
+      <p class="eyebrow">Odometer Log</p>
+    </div>
+    <h1 id="promptTitle">Enter odometer</h1>
+
+    <input
+      class="odo-field"
+      id="odoInput"
+      type="text"
+      inputmode="numeric"
+      pattern="[0-9]*"
+      autocomplete="off"
+      autocorrect="off"
+      spellcheck="false"
+      enterkeyhint="done"
+      aria-label="Odometer reading"
+      autofocus
+    >
+
+    <p class="hint" id="lastHint">Last reading: none yet</p>
+    <p class="preview" id="milesPreview"></p>
+    <p class="error" id="promptError" role="alert"></p>
+
+    <div class="keypad" id="keypad" aria-label="Number keypad">
+      <button class="key" type="button" data-key="1">1</button>
+      <button class="key" type="button" data-key="2">2</button>
+      <button class="key" type="button" data-key="3">3</button>
+      <button class="key" type="button" data-key="4">4</button>
+      <button class="key" type="button" data-key="5">5</button>
+      <button class="key" type="button" data-key="6">6</button>
+      <button class="key" type="button" data-key="7">7</button>
+      <button class="key" type="button" data-key="8">8</button>
+      <button class="key" type="button" data-key="9">9</button>
+      <button class="key key-muted" type="button" data-key="clear">Clear</button>
+      <button class="key" type="button" data-key="0">0</button>
+      <button class="key key-muted" type="button" data-key="back" aria-label="Backspace">⌫</button>
+    </div>
+
+    <div class="prompt-actions">
+      <button class="btn btn-skip" id="skipBtn" type="button">Skip</button>
+      <button class="btn btn-primary" id="savePromptBtn" type="button">Save</button>
+    </div>
+  </section>
+
+  <!-- Log -->
+  <section class="log" id="logView" aria-labelledby="logTitle">
+    <header class="header">
+      <img src="icons/icon-192.png" alt="" width="48" height="48">
+      <h1 id="logTitle">Odometer Log</h1>
+    </header>
+
+    <section class="total-card" aria-live="polite">
+      <p class="total-label">Work miles</p>
+      <p class="total-miles" id="totalMiles">0</p>
+      <span class="total-unit">MILES</span>
+    </section>
+
+    <div class="log-actions">
+      <button class="btn btn-primary" id="enterOdoBtn" type="button">Enter odometer</button>
+    </div>
+
+    <div class="section-head">
+      <h2>Entries</h2>
+      <span class="count" id="entryCount"></span>
+    </div>
+    <div id="entryList"></div>
+
+    <div class="export-wrap">
+      <button class="btn btn-secondary" id="exportBtn" type="button">Export CSV</button>
+    </div>
+    <p class="footer-note">Saved on this phone only. All miles here count as work miles. Export a CSV for a backup.</p>
+  </section>
+
+  <!-- Edit sheet -->
+  <div class="overlay" id="editOverlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="editTitle">
+      <h2 id="editTitle">Edit entry</h2>
+
+      <div class="field" id="editOdoField">
+        <label for="editOdoInput">Odometer reading</label>
+        <input class="input input-lg" id="editOdoInput" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off">
+      </div>
+
+      <div class="field" id="editMilesField" hidden>
+        <label for="editMilesInput">Carry-over miles</label>
+        <input class="input input-lg" id="editMilesInput" type="text" inputmode="decimal" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <span class="field-label" style="display:block;font-weight:800;margin-bottom:8px;">Date and time</span>
+        <div class="datetime-row">
+          <input class="input" id="editDateInput" type="date" aria-label="Date">
+          <input class="input" id="editTimeInput" type="time" aria-label="Time">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="editNoteInput">Note <span style="font-weight:600;color:var(--muted)">(optional)</span></label>
+        <textarea class="input" id="editNoteInput" maxlength="240"></textarea>
+      </div>
+
+      <p class="error" id="editError" role="alert"></p>
+
+      <div class="sheet-actions">
+        <button class="btn btn-primary" id="saveEditBtn" type="button">Save changes</button>
+        <button class="btn btn-ghost" id="cancelEditBtn" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete confirm -->
+  <div class="overlay" id="deleteOverlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="deleteTitle">
+      <h2 id="deleteTitle">Delete this entry?</h2>
+      <p id="deleteDetail" style="font-size:1.05rem;font-weight:700;margin:0 0 12px;"></p>
+      <p class="hint" style="text-align:left;margin-bottom:16px;">This cannot be undone. Miles are recalculated from the readings that remain.</p>
+      <div class="sheet-actions">
+        <button class="btn btn-danger" id="confirmDeleteBtn" type="button">Delete entry</button>
+        <button class="btn btn-ghost" id="cancelDeleteBtn" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

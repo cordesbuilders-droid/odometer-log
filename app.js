@@ -1,0 +1,615 @@
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = "odometer-log-v1";
+  const TZ = "America/New_York";
+  const MAX_DIGITS = 7;
+
+  const CARRYOVER = {
+    id: "carryover-2026-12-07",
+    kind: "carryover",
+    datetime: "2026-12-07T12:00:00-05:00",
+    odometer: null,
+    carryMiles: 206,
+    note: "Home (Napoleon OH) to Tru by Hilton Indianapolis Lawrence",
+    flag: "Starting carry-over (no odometer reading)",
+    dateOnly: true
+  };
+
+  // Phil's odometer on Dec 8, 2026 at 3:56 PM ET. Baseline: 0 miles from this reading.
+  const BASELINE = {
+    id: "baseline-2026-12-08-1556",
+    kind: "odometer",
+    datetime: "2026-12-08T15:56:00-05:00",
+    odometer: 24612,
+    note: "",
+    flag: null,
+    dateOnly: false
+  };
+
+  const els = {
+    prompt: document.getElementById("prompt"),
+    logView: document.getElementById("logView"),
+    odoInput: document.getElementById("odoInput"),
+    lastHint: document.getElementById("lastHint"),
+    milesPreview: document.getElementById("milesPreview"),
+    promptError: document.getElementById("promptError"),
+    keypad: document.getElementById("keypad"),
+    skipBtn: document.getElementById("skipBtn"),
+    savePromptBtn: document.getElementById("savePromptBtn"),
+    totalMiles: document.getElementById("totalMiles"),
+    entryCount: document.getElementById("entryCount"),
+    entryList: document.getElementById("entryList"),
+    enterOdoBtn: document.getElementById("enterOdoBtn"),
+    exportBtn: document.getElementById("exportBtn"),
+    editOverlay: document.getElementById("editOverlay"),
+    editOdoField: document.getElementById("editOdoField"),
+    editOdoInput: document.getElementById("editOdoInput"),
+    editMilesField: document.getElementById("editMilesField"),
+    editMilesInput: document.getElementById("editMilesInput"),
+    editDateInput: document.getElementById("editDateInput"),
+    editTimeInput: document.getElementById("editTimeInput"),
+    editNoteInput: document.getElementById("editNoteInput"),
+    editError: document.getElementById("editError"),
+    saveEditBtn: document.getElementById("saveEditBtn"),
+    cancelEditBtn: document.getElementById("cancelEditBtn"),
+    deleteOverlay: document.getElementById("deleteOverlay"),
+    deleteDetail: document.getElementById("deleteDetail"),
+    confirmDeleteBtn: document.getElementById("confirmDeleteBtn"),
+    cancelDeleteBtn: document.getElementById("cancelDeleteBtn")
+  };
+
+  let state = loadState();
+  let editingId = null;
+  let pendingDeleteId = null;
+
+  function defaultState() {
+    return { entries: [Object.assign({}, CARRYOVER), Object.assign({}, BASELINE)] };
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return defaultState();
+      const data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.entries)) return defaultState();
+      return data;
+    } catch (err) {
+      return defaultState();
+    }
+  }
+
+  function saveState() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }
+
+  function uid() {
+    return "o-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  }
+
+  function digitsOnly(value) {
+    return String(value == null ? "" : value).replace(/\D/g, "").slice(0, MAX_DIGITS);
+  }
+
+  function parseOdometer(value) {
+    const digits = digitsOnly(value);
+    if (!digits) return NaN;
+    return Number(digits);
+  }
+
+  function formatNumber(n) {
+    if (n == null || !Number.isFinite(n)) return "";
+    const rounded = Math.round(n * 10) / 10;
+    const whole = Math.trunc(Math.abs(rounded));
+    const frac = Math.abs(rounded) - whole;
+    const withCommas = whole.toLocaleString("en-US");
+    const sign = rounded < 0 ? "-" : "";
+    if (frac > 0) return sign + withCommas + "." + String(Math.round(frac * 10));
+    return sign + withCommas;
+  }
+
+  function partsInTZ(iso) {
+    const d = new Date(iso);
+    const fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: TZ,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    });
+    const map = {};
+    for (const part of fmt.formatToParts(d)) {
+      if (part.type !== "literal") map[part.type] = part.value;
+    }
+    if (map.hour === "24") map.hour = "00";
+    return map;
+  }
+
+  function formatEntryWhen(entry) {
+    const p = partsInTZ(entry.datetime);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const date = months[Number(p.month) - 1] + " " + Number(p.day) + ", " + p.year;
+    if (entry.dateOnly) return date;
+    let hour = Number(p.hour);
+    const ampm = hour >= 12 ? "PM" : "AM";
+    hour = hour % 12;
+    if (hour === 0) hour = 12;
+    return date + " · " + hour + ":" + p.minute + " " + ampm;
+  }
+
+  function nowLocalParts() {
+    return partsInTZ(new Date().toISOString());
+  }
+
+  function offsetForDate(year, month, day) {
+    const probe = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+    const offsetName = new Intl.DateTimeFormat("en-US", {
+      timeZone: TZ,
+      timeZoneName: "shortOffset"
+    }).formatToParts(probe).find(function (p) { return p.type === "timeZoneName"; });
+    let offset = "-05:00";
+    if (offsetName && offsetName.value) {
+      const m = offsetName.value.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/);
+      if (m) offset = m[1] + String(m[2]).padStart(2, "0") + ":" + (m[3] || "00");
+    }
+    return offset;
+  }
+
+  function isoFromLocalInputs(dateStr, timeStr) {
+    const time = timeStr && timeStr.length ? timeStr : "12:00";
+    const bits = dateStr.split("-").map(Number);
+    const year = bits[0];
+    const month = bits[1];
+    const day = bits[2];
+    const tbits = time.split(":").map(Number);
+    const hour = tbits[0] || 0;
+    const minute = tbits[1] || 0;
+    const offset = offsetForDate(year, month, day);
+    return (
+      year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0") +
+      "T" + String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0") + ":00" + offset
+    );
+  }
+
+  function chronological(entries) {
+    return entries.slice().sort(function (a, b) {
+      const diff = new Date(a.datetime) - new Date(b.datetime);
+      if (diff !== 0) return diff;
+      return String(a.id).localeCompare(String(b.id));
+    });
+  }
+
+  function isOdometerEntry(entry) {
+    return entry && entry.kind !== "carryover" && entry.odometer != null && Number.isFinite(Number(entry.odometer));
+  }
+
+  function computedRows() {
+    const ordered = chronological(state.entries);
+    let prevOdo = null;
+    return ordered.map(function (entry) {
+      let miles = 0;
+      let baseline = false;
+      if (entry.kind === "carryover") {
+        miles = Number(entry.carryMiles) || 0;
+      } else if (isOdometerEntry(entry)) {
+        const odo = Number(entry.odometer);
+        if (prevOdo == null) {
+          miles = 0;
+          baseline = true;
+        } else {
+          miles = odo - prevOdo;
+        }
+        prevOdo = odo;
+      }
+      return { entry: entry, miles: miles, baseline: baseline };
+    });
+  }
+
+  function totalWorkMiles() {
+    return computedRows().reduce(function (sum, row) { return sum + row.miles; }, 0);
+  }
+
+  function lastOdometerEntry(excludeId) {
+    const ordered = chronological(state.entries).filter(function (e) {
+      return isOdometerEntry(e) && e.id !== excludeId;
+    });
+    return ordered.length ? ordered[ordered.length - 1] : null;
+  }
+
+  function neighborOdometers(id, datetime) {
+    const ordered = chronological(state.entries).filter(isOdometerEntry);
+    const stamp = new Date(datetime).getTime();
+    let prev = null;
+    let next = null;
+    for (let i = 0; i < ordered.length; i++) {
+      const e = ordered[i];
+      if (e.id === id) continue;
+      const t = new Date(e.datetime).getTime();
+      if (t < stamp || (t === stamp && String(e.id) < String(id))) {
+        prev = e;
+      } else if (next == null) {
+        next = e;
+      }
+    }
+    return { prev: prev, next: next };
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderLog() {
+    const rows = computedRows();
+    els.totalMiles.textContent = formatNumber(totalWorkMiles());
+    const n = state.entries.length;
+    els.entryCount.textContent = n === 1 ? "1 entry" : n + " entries";
+
+    if (!rows.length) {
+      els.entryList.innerHTML = '<p class="footer-note">No entries yet.</p>';
+      return;
+    }
+
+    const newestFirst = rows.slice().reverse();
+    els.entryList.innerHTML = newestFirst.map(function (row) {
+      const e = row.entry;
+      let right = "";
+      let milesLine = "";
+      if (e.kind === "carryover") {
+        right = formatNumber(row.miles) + " mi";
+        milesLine = "Counted in work miles · no odometer reading";
+      } else {
+        right = formatNumber(Number(e.odometer));
+        if (row.baseline) milesLine = "Baseline · 0 mi";
+        else milesLine = "+" + formatNumber(row.miles) + " mi since last reading";
+      }
+      return (
+        '<article class="entry" data-id="' + escapeHtml(e.id) + '">' +
+          '<div class="entry-top">' +
+            '<p class="entry-date">' + escapeHtml(formatEntryWhen(e)) + "</p>" +
+            '<p class="entry-odo">' + escapeHtml(right) + "</p>" +
+          "</div>" +
+          '<p class="entry-miles">' + escapeHtml(milesLine) + "</p>" +
+          (e.flag ? '<p class="entry-flag">' + escapeHtml(e.flag) + "</p>" : "") +
+          (e.note ? '<p class="entry-note">' + escapeHtml(e.note) + "</p>" : "") +
+          '<div class="entry-actions">' +
+            '<button class="btn btn-secondary js-edit" type="button">Edit</button>' +
+            '<button class="btn btn-ghost js-delete" type="button">Delete</button>' +
+          "</div>" +
+        "</article>"
+      );
+    }).join("");
+  }
+
+  function updatePromptHints() {
+    const last = lastOdometerEntry(null);
+    if (!last) {
+      els.lastHint.textContent = "No odometer reading yet. This entry sets the baseline at 0 miles.";
+      els.odoInput.placeholder = "";
+    } else {
+      const shown = formatNumber(Number(last.odometer));
+      els.lastHint.textContent = "Last reading: " + shown;
+      els.odoInput.placeholder = shown;
+    }
+
+    const typed = parseOdometer(els.odoInput.value);
+    if (!Number.isFinite(typed)) {
+      els.milesPreview.textContent = "";
+      return;
+    }
+    if (!last) {
+      els.milesPreview.textContent = "This will be the baseline · 0 mi";
+      return;
+    }
+    const diff = typed - Number(last.odometer);
+    if (diff < 0) {
+      els.milesPreview.textContent = "";
+      return;
+    }
+    if (diff === 0) {
+      els.milesPreview.textContent = "Same as last reading · 0 mi";
+      return;
+    }
+    els.milesPreview.textContent = "+" + formatNumber(diff) + " mi since last reading";
+  }
+
+  function setPromptValue(digits) {
+    els.odoInput.value = digits;
+    els.promptError.textContent = "";
+    updatePromptHints();
+  }
+
+  function showPrompt() {
+    els.prompt.classList.add("open");
+    els.logView.classList.remove("open");
+    setPromptValue("");
+    els.promptError.textContent = "";
+    try {
+      const url = new URL(location.href);
+      url.searchParams.delete("view");
+      url.searchParams.set("go", "1");
+      history.replaceState(null, "", url.pathname + url.search);
+    } catch (err) { /* ignore */ }
+    setTimeout(function () {
+      els.odoInput.focus({ preventScroll: true });
+    }, 60);
+  }
+
+  function showLog() {
+    els.prompt.classList.remove("open");
+    els.logView.classList.add("open");
+    renderLog();
+    try {
+      const url = new URL(location.href);
+      url.searchParams.delete("go");
+      url.searchParams.set("view", "log");
+      history.replaceState(null, "", url.pathname + url.search);
+    } catch (err) { /* ignore */ }
+  }
+
+  function shouldOpenPromptFromUrl() {
+    const params = new URLSearchParams(location.search);
+    if (params.get("view") === "log") return false;
+    return true;
+  }
+
+  function savePrompt() {
+    const typed = parseOdometer(els.odoInput.value);
+    if (!Number.isFinite(typed)) {
+      els.promptError.textContent = "Enter the odometer reading.";
+      els.odoInput.focus({ preventScroll: true });
+      return;
+    }
+    const last = lastOdometerEntry(null);
+    if (last && typed < Number(last.odometer)) {
+      els.promptError.textContent =
+        "This reading (" + formatNumber(typed) + ") is lower than the last reading (" +
+        formatNumber(Number(last.odometer)) + "). Check the number, or edit the earlier entry.";
+      els.odoInput.focus({ preventScroll: true });
+      return;
+    }
+
+    const now = nowLocalParts();
+    const dateStr = now.year + "-" + now.month + "-" + now.day;
+    const timeStr = now.hour + ":" + now.minute;
+    state.entries.push({
+      id: uid(),
+      kind: "odometer",
+      datetime: isoFromLocalInputs(dateStr, timeStr),
+      odometer: typed,
+      note: "",
+      flag: null,
+      dateOnly: false
+    });
+    saveState();
+    showLog();
+  }
+
+  function openOverlay(el) {
+    el.hidden = false;
+    el.classList.add("open");
+  }
+
+  function closeOverlay(el) {
+    el.classList.remove("open");
+    el.hidden = true;
+  }
+
+  function fillDateTimeInputs(iso, dateOnly) {
+    const p = partsInTZ(iso || new Date().toISOString());
+    els.editDateInput.value = p.year + "-" + p.month + "-" + p.day;
+    els.editTimeInput.value = dateOnly ? "" : p.hour + ":" + p.minute;
+  }
+
+  function openEdit(id) {
+    const entry = state.entries.find(function (e) { return e.id === id; });
+    if (!entry) return;
+    editingId = id;
+    els.editError.textContent = "";
+    els.editNoteInput.value = entry.note || "";
+    fillDateTimeInputs(entry.datetime, entry.dateOnly);
+    if (entry.kind === "carryover") {
+      els.editOdoField.hidden = true;
+      els.editMilesField.hidden = false;
+      els.editMilesInput.value = String(entry.carryMiles == null ? "" : entry.carryMiles);
+    } else {
+      els.editOdoField.hidden = false;
+      els.editMilesField.hidden = true;
+      els.editOdoInput.value = String(entry.odometer == null ? "" : entry.odometer);
+    }
+    openOverlay(els.editOverlay);
+  }
+
+  function saveEdit() {
+    const entry = state.entries.find(function (e) { return e.id === editingId; });
+    if (!entry) return;
+    els.editError.textContent = "";
+    if (!els.editDateInput.value) {
+      els.editError.textContent = "Enter a date.";
+      return;
+    }
+    const datetime = isoFromLocalInputs(els.editDateInput.value, els.editTimeInput.value);
+    const note = (els.editNoteInput.value || "").trim();
+
+    if (entry.kind === "carryover") {
+      const miles = Number(String(els.editMilesInput.value).replace(/,/g, "").trim());
+      if (!Number.isFinite(miles) || miles < 0) {
+        els.editError.textContent = "Enter the carry-over miles.";
+        return;
+      }
+      entry.carryMiles = Math.round(miles * 10) / 10;
+      entry.note = note;
+      entry.datetime = datetime;
+      entry.dateOnly = !els.editTimeInput.value;
+      saveState();
+      renderLog();
+      closeOverlay(els.editOverlay);
+      return;
+    }
+
+    const typed = parseOdometer(els.editOdoInput.value);
+    if (!Number.isFinite(typed)) {
+      els.editError.textContent = "Enter the odometer reading.";
+      return;
+    }
+    const neighbors = neighborOdometers(entry.id, datetime);
+    if (neighbors.prev && typed < Number(neighbors.prev.odometer)) {
+      els.editError.textContent =
+        "This reading is lower than the previous reading (" +
+        formatNumber(Number(neighbors.prev.odometer)) + ").";
+      return;
+    }
+    if (neighbors.next && typed > Number(neighbors.next.odometer)) {
+      els.editError.textContent =
+        "This reading is higher than the next reading (" +
+        formatNumber(Number(neighbors.next.odometer)) + ").";
+      return;
+    }
+    entry.odometer = typed;
+    entry.note = note;
+    entry.datetime = datetime;
+    entry.dateOnly = !els.editTimeInput.value;
+    saveState();
+    renderLog();
+    closeOverlay(els.editOverlay);
+  }
+
+  function openDelete(id) {
+    const entry = state.entries.find(function (e) { return e.id === id; });
+    if (!entry) return;
+    pendingDeleteId = id;
+    let detail;
+    if (entry.kind === "carryover") {
+      detail = "Delete the " + formatNumber(Number(entry.carryMiles) || 0) +
+        "-mile carry-over from " + formatEntryWhen(entry) + "?";
+    } else {
+      detail = "Delete the odometer reading " + formatNumber(Number(entry.odometer)) +
+        " from " + formatEntryWhen(entry) + "?";
+    }
+    els.deleteDetail.textContent = detail;
+    openOverlay(els.deleteOverlay);
+  }
+
+  function confirmDelete() {
+    if (!pendingDeleteId) return;
+    state.entries = state.entries.filter(function (e) { return e.id !== pendingDeleteId; });
+    pendingDeleteId = null;
+    saveState();
+    renderLog();
+    closeOverlay(els.deleteOverlay);
+  }
+
+  function csvCell(value) {
+    const s = String(value == null ? "" : value);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  function exportCsv() {
+    const header = ["Date", "Time", "Odometer", "Miles since last", "Note", "Flag"];
+    const rows = computedRows().map(function (row) {
+      const e = row.entry;
+      const p = partsInTZ(e.datetime);
+      const date = p.year + "-" + p.month + "-" + p.day;
+      const time = e.dateOnly ? "" : p.hour + ":" + p.minute;
+      const odo = isOdometerEntry(e) ? String(e.odometer) : "";
+      return [date, time, odo, formatNumber(row.miles).replace(/,/g, ""), e.note || "", e.flag || ""];
+    });
+    const csv = [header].concat(rows).map(function (row) {
+      return row.map(csvCell).join(",");
+    }).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const p = nowLocalParts();
+    a.href = url;
+    a.download = "odometer-log-" + p.year + "-" + p.month + "-" + p.day + ".csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  // Keypad
+  els.keypad.addEventListener("click", function (ev) {
+    const btn = ev.target.closest("button[data-key]");
+    if (!btn) return;
+    const key = btn.getAttribute("data-key");
+    let digits = digitsOnly(els.odoInput.value);
+    if (key === "clear") digits = "";
+    else if (key === "back") digits = digits.slice(0, -1);
+    else if (/^\d$/.test(key)) {
+      if (digits.length < MAX_DIGITS) digits += key;
+    }
+    setPromptValue(digits);
+    els.odoInput.focus({ preventScroll: true });
+  });
+
+  els.odoInput.addEventListener("input", function () {
+    const digits = digitsOnly(els.odoInput.value);
+    if (els.odoInput.value !== digits) els.odoInput.value = digits;
+    els.promptError.textContent = "";
+    updatePromptHints();
+  });
+
+  els.odoInput.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      savePrompt();
+    }
+  });
+
+  els.savePromptBtn.addEventListener("click", savePrompt);
+  els.skipBtn.addEventListener("click", showLog);
+  els.enterOdoBtn.addEventListener("click", showPrompt);
+  els.exportBtn.addEventListener("click", exportCsv);
+  els.saveEditBtn.addEventListener("click", saveEdit);
+  els.cancelEditBtn.addEventListener("click", function () { closeOverlay(els.editOverlay); });
+  els.cancelDeleteBtn.addEventListener("click", function () {
+    pendingDeleteId = null;
+    closeOverlay(els.deleteOverlay);
+  });
+  els.confirmDeleteBtn.addEventListener("click", confirmDelete);
+
+  els.entryList.addEventListener("click", function (ev) {
+    const btn = ev.target.closest("button");
+    if (!btn) return;
+    const article = ev.target.closest(".entry");
+    if (!article) return;
+    const id = article.getAttribute("data-id");
+    if (btn.classList.contains("js-edit")) openEdit(id);
+    if (btn.classList.contains("js-delete")) openDelete(id);
+  });
+
+  els.editOverlay.addEventListener("click", function (ev) {
+    if (ev.target === els.editOverlay) closeOverlay(els.editOverlay);
+  });
+  els.deleteOverlay.addEventListener("click", function (ev) {
+    if (ev.target === els.deleteOverlay) {
+      pendingDeleteId = null;
+      closeOverlay(els.deleteOverlay);
+    }
+  });
+
+  if ("launchQueue" in window && window.launchQueue && window.launchQueue.setConsumer) {
+    window.launchQueue.setConsumer(function (launchParams) {
+      try {
+        const target = launchParams && launchParams.targetURL ? new URL(launchParams.targetURL) : null;
+        if (!target) return;
+        if (target.searchParams.get("view") === "log") showLog();
+        else showPrompt();
+      } catch (err) { /* ignore */ }
+    });
+  }
+
+  if (shouldOpenPromptFromUrl()) showPrompt();
+  else showLog();
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(function () {});
+  }
+})();
