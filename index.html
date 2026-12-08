@@ -40,6 +40,9 @@
 
     <p class="hint" id="lastHint">Last reading: none yet</p>
     <p class="preview" id="milesPreview"></p>
+    <p class="loc-status" id="locStatus" aria-live="polite">Location: checking…</p>
+    <label class="purpose-label" for="purposeInput">Purpose / job <span>(optional)</span></label>
+    <input class="input purpose-input" id="purposeInput" type="text" maxlength="120" autocomplete="off" placeholder="Job or reason for the trip">
     <p class="error" id="promptError" role="alert"></p>
 
     <div class="keypad" id="keypad" aria-label="Number keypad">
@@ -89,7 +92,7 @@
     <div class="export-wrap">
       <button class="btn btn-secondary" id="exportBtn" type="button">Export CSV</button>
     </div>
-    <p class="footer-note">Saved on this phone only. All miles here count as work miles. Export a CSV for a backup.</p>
+    <p class="footer-note">Saved on this phone only. All miles here count as work miles. Export a CSV for a backup. Addresses from OpenStreetMap.</p>
   </section>
 
   <!-- Edit sheet -->
@@ -116,6 +119,21 @@
       </div>
 
       <div class="field">
+        <label for="editFromInput">From</label>
+        <textarea class="input" id="editFromInput" maxlength="200" rows="2"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="editToInput">To</label>
+        <textarea class="input" id="editToInput" maxlength="200" rows="2"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="editPurposeInput">Purpose / job <span style="font-weight:600;color:var(--muted)">(optional)</span></label>
+        <input class="input" id="editPurposeInput" type="text" maxlength="120" autocomplete="off">
+      </div>
+
+      <div class="field">
         <label for="editNoteInput">Note <span style="font-weight:600;color:var(--muted)">(optional)</span></label>
         <textarea class="input" id="editNoteInput" maxlength="240"></textarea>
       </div>
@@ -138,6 +156,26 @@
       <div class="sheet-actions">
         <button class="btn btn-danger" id="confirmDeleteBtn" type="button">Delete entry</button>
         <button class="btn btn-ghost" id="cancelDeleteBtn" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+
+  <div class="update-banner" id="updateBanner" hidden>
+    <span>Updated, reload</span>
+    <button class="btn btn-primary update-btn" id="reloadUpdateBtn" type="button">Reload</button>
+  </div>
+
+  <div class="overlay" id="geoExplainer" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="geoTitle">
+      <h2 id="geoTitle">Use your location?</h2>
+      <p class="hint" style="text-align:left;color:var(--text);font-size:1.05rem;margin:0 0 16px;">
+        When you log the odometer, this app can save where you are so each trip shows From and To.
+        Your phone will ask for location permission next. If you say no, the trip still saves and you can type the places later.
+      </p>
+      <div class="sheet-actions">
+        <button class="btn btn-primary" id="geoContinueBtn" type="button">Continue</button>
+        <button class="btn btn-ghost" id="geoSkipBtn" type="button">Not now</button>
       </div>
     </div>
   </div>
